@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Regenerate DNS zone file from PostgreSQL
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User={{ coredns_user }}
+Group={{ coredns_user }}
+EnvironmentFile={{ coredns_conf_dir }}/pg_to_dns.env
+ExecStart=/usr/bin/python3 {{ coredns_conf_dir }}/pg_to_dns.py
+# Writes atomically into the zone dir; CoreDNS auto-reloads it.
+ReadWritePaths={{ coredns_zone_dir }}
+NoNewPrivileges=true

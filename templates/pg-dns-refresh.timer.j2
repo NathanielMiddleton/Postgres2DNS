@@ -1,0 +1,12 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Periodically regenerate DNS zone from PostgreSQL
+
+[Timer]
+OnBootSec=30s
+OnCalendar={{ refresh_schedule }}
+Persistent=true
+Unit=pg-dns-refresh.service
+
+[Install]
+WantedBy=timers.target

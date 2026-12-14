@@ -1,0 +1,18 @@
+# {{ ansible_managed }}
+{{ dns_zone }}:{{ dns_listen_port }} {
+    # Serve the generated zone file. `auto` watches the directory and reloads
+    # whenever the generator writes a new zone (serial bump), with no restart.
+    auto {
+        directory {{ coredns_zone_dir }} (.*)\.zone {1} 10
+        reload 10s
+    }
+    reload              # also reload Corefile changes
+    log
+    errors
+    cache 30
+}
+
+# Everything else: refuse rather than acting as an open resolver.
+. {
+    errors
+}

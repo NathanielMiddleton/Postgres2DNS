@@ -1,0 +1,27 @@
+# {{ ansible_managed }}
+[Unit]
+Description=CoreDNS serving PostgreSQL data as DNS
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ coredns_user }}
+Group={{ coredns_user }}
+# Allow binding to privileged port 53 without full root.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+ExecStart={{ coredns_bin }} -conf {{ coredns_conf_dir }}/Corefile
+ExecReload=/bin/kill -SIGUSR1 $MAINPID
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65536
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths={{ coredns_zone_dir }}
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
