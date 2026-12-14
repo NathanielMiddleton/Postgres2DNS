@@ -1,0 +1,42 @@
+---
+# ----------------------------------------------------------------------------
+# Remote PostgreSQL connection (the database whose content becomes DNS records)
+# ----------------------------------------------------------------------------
+pg_host: "db.internal.example.com"
+pg_port: 5432
+pg_database: "appdb"
+pg_user: "dns_reader"
+# Put the real password in group_vars/vault.yml (encrypted with ansible-vault)
+# and reference it here. For a first test you can set it inline, but don't commit it.
+pg_password: "{{ vault_pg_password | default('changeme') }}"
+# sslmode: disable | allow | prefer | require | verify-ca | verify-full
+pg_sslmode: "prefer"
+# Comma-separated list of schemas to export.
+pg_schemas: "public"
+# Safety cap on rows read per table.
+max_rows_per_table: 5000
+
+# ----------------------------------------------------------------------------
+# DNS / zone settings
+# ----------------------------------------------------------------------------
+dns_zone: "db.example.com"
+dns_ns: "ns1.db.example.com"
+dns_hostmaster: "hostmaster.db.example.com"
+dns_ttl: 300
+# Address/port CoreDNS listens on. Use 53 for real DNS; it needs root/caps.
+dns_listen_port: 53
+
+# ----------------------------------------------------------------------------
+# CoreDNS install
+# ----------------------------------------------------------------------------
+coredns_version: "1.11.3"
+coredns_arch: "amd64"          # amd64 | arm64
+coredns_user: "coredns"
+coredns_bin: "/usr/local/bin/coredns"
+coredns_conf_dir: "/etc/coredns"
+coredns_zone_dir: "/etc/coredns/zones/db"
+
+# ----------------------------------------------------------------------------
+# Refresh schedule (systemd timer OnCalendar syntax)
+# ----------------------------------------------------------------------------
+refresh_schedule: "*:0/15"     # every 15 minutes
