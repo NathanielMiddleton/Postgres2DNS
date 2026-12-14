@@ -1,0 +1,190 @@
+---
+- name: Host PostgreSQL content in DNS
+  hosts: dns_servers
+  become: true
+
+  tasks:
+    # ---------------------------------------------------------------- deps
+    - name: Install PostgreSQL client + Python driver (Debian/Ubuntu)
+      ansible.builtin.apt:
+        name:
+          - postgresql-client
+          - python3-psycopg2
+          - ca-certificates
+          - dnsutils
+        state: present
+        update_cache: true
+      when: ansible_os_family == "Debian"
+
+    - name: Install PostgreSQL client + Python driver (RHEL/Fedora)
+      ansible.builtin.dnf:
+        name:
+          - postgresql
+          - python3-psycopg2
+          - ca-certificates
+          - bind-utils
+        state: present
+      when: ansible_os_family == "RedHat"
+
+    # ---------------------------------------------------------------- user
+    - name: Create coredns system user
+      ansible.builtin.user:
+        name: "{{ coredns_user }}"
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    # ---------------------------------------------------------------- dirs
+    - name: Create CoreDNS directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ coredns_user }}"
+        group: "{{ coredns_user }}"
+        mode: "0755"
+      loop:
+        - "{{ coredns_conf_dir }}"
+        - "{{ coredns_zone_dir }}"
+
+    # ---------------------------------------------------------------- CoreDNS binary
+    - name: Check for installed CoreDNS
+      ansible.builtin.stat:
+        path: "{{ coredns_bin }}"
+      register: coredns_stat
+
+    - name: Download and install CoreDNS
+      when: not coredns_stat.stat.exists
+      block:
+        - name: Create temp download dir
+          ansible.builtin.tempfile:
+            state: directory
+          register: dl
+
+        - name: Download CoreDNS release tarball
+          ansible.builtin.get_url:
+            url: "https://github.com/coredns/coredns/releases/download/v{{ coredns_version }}/coredns_{{ coredns_version }}_linux_{{ coredns_arch }}.tgz"
+            dest: "{{ dl.path }}/coredns.tgz"
+            mode: "0644"
+
+        - name: Unpack CoreDNS
+          ansible.builtin.unarchive:
+            src: "{{ dl.path }}/coredns.tgz"
+            dest: "{{ dl.path }}"
+            remote_src: true
+
+        - name: Install CoreDNS binary
+          ansible.builtin.copy:
+            src: "{{ dl.path }}/coredns"
+            dest: "{{ coredns_bin }}"
+            remote_src: true
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Remove temp dir
+          ansible.builtin.file:
+            path: "{{ dl.path }}"
+            state: absent
+
+    - name: Allow CoreDNS to bind low ports
+      community.general.capabilities:
+        path: "{{ coredns_bin }}"
+        capability: cap_net_bind_service+ep
+        state: present
+      when: dns_listen_port | int < 1024
+      failed_when: false   # capabilities module needs libcap; service also sets AmbientCapabilities
+
+    # ---------------------------------------------------------------- generator + config
+    - name: Install the generator script
+      ansible.builtin.copy:
+        src: files/pg_to_dns.py
+        dest: "{{ coredns_conf_dir }}/pg_to_dns.py"
+        owner: "{{ coredns_user }}"
+        group: "{{ coredns_user }}"
+        mode: "0755"
+
+    - name: Write connection/environment file (contains DB password)
+      ansible.builtin.template:
+        src: templates/pg_to_dns.env.j2
+        dest: "{{ coredns_conf_dir }}/pg_to_dns.env"
+        owner: "{{ coredns_user }}"
+        group: "{{ coredns_user }}"
+        mode: "0640"
+      no_log: true
+
+    - name: Write Corefile
+      ansible.builtin.template:
+        src: templates/Corefile.j2
+        dest: "{{ coredns_conf_dir }}/Corefile"
+        owner: "{{ coredns_user }}"
+        group: "{{ coredns_user }}"
+        mode: "0644"
+      notify: Restart coredns
+
+    # ---------------------------------------------------------------- systemd units
+    - name: Install systemd units
+      ansible.builtin.template:
+        src: "templates/{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - coredns.service
+        - pg-dns-refresh.service
+        - pg-dns-refresh.timer
+      notify: Reload systemd
+
+    - name: Reload systemd now (so first run below sees the units)
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    # ---------------------------------------------------------------- first run
+    - name: Generate the zone file once before starting CoreDNS
+      ansible.builtin.systemd:
+        name: pg-dns-refresh.service
+        state: started
+      register: first_gen
+      failed_when: false
+
+    - name: Report if the first generation failed
+      ansible.builtin.debug:
+        msg: >-
+          First zone generation did not succeed. Check connectivity and
+          credentials with:  journalctl -u pg-dns-refresh.service -n 50
+      when: first_gen.failed | default(false)
+
+    # ---------------------------------------------------------------- enable services
+    - name: Enable and start CoreDNS
+      ansible.builtin.systemd:
+        name: coredns.service
+        enabled: true
+        state: started
+
+    - name: Enable and start the refresh timer
+      ansible.builtin.systemd:
+        name: pg-dns-refresh.timer
+        enabled: true
+        state: started
+
+    # ---------------------------------------------------------------- smoke test
+    - name: Smoke test — ask CoreDNS for the table index
+      ansible.builtin.command: >-
+        dig @127.0.0.1 -p {{ dns_listen_port }} +short TXT _tables.{{ dns_zone }}
+      register: smoke
+      changed_when: false
+      failed_when: false
+
+    - name: Show smoke test result
+      ansible.builtin.debug:
+        var: smoke.stdout_lines
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Restart coredns
+      ansible.builtin.systemd:
+        name: coredns.service
+        state: restarted
